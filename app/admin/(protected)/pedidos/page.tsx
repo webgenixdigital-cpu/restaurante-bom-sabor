@@ -264,11 +264,13 @@ Valores {diaEfetivo === 'todos' ? 'somados de todos os dias' : `de ${formatarDia
                       <div key={m.numero} className="mb-2">
                         <div className="font-bold text-green-dark">Marmita {m.numero} — {m.tamanho?.nome}</div>
                         <div className="text-ink/60 text-xs">{partes.length ? partes.join(', ') : 'sem acompanhamentos escolhidos'}</div>
-                        {m.pedido_marmita_extra_carnes?.length > 0 && (
+                        {m.pedido_marmita_extra_carnes?.length > 0 ? (
                           <div className="text-ink/60 text-xs">
                             + {m.extra?.nome}: {m.pedido_marmita_extra_carnes.map((e: any) => `${e.quantidade}x ${e.itens_estoque?.nome}`).join(', ')}
                           </div>
-                        )}
+                        ) : m.extra?.nome ? (
+                          <div className="text-ink/60 text-xs">+ {m.extra.nome}</div>
+                        ) : null}
                       </div>
                     );
                   })}

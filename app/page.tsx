@@ -21,6 +21,8 @@ const QTD_GUARNICOES = 3;
 const CHAVE_CLIENTE = 'bomsabor:cliente'; // dados lembrados no aparelho do cliente
 // Feijoada completa: prato pronto, já inclui todos os acompanhamentos
 const ehFeijoada = (i?: ItemEstoque | null) => !!i && i.nome.toLowerCase().includes('feijoada');
+// Extras como "Carne extra" pedem a escolha das carnes; os demais (ex.: ovo) entram direto no prato.
+const extraPedeCarnes = (i?: ItemEstoque | null) => !!i && i.nome.toLowerCase().includes('carne');
 // Feijoada completa só é servida aos sábados (horário de Brasília)
 const ehSabadoBR = () =>
   new Date().toLocaleDateString('en-US', { weekday: 'short', timeZone: 'America/Sao_Paulo' }) === 'Sat';
@@ -302,8 +304,10 @@ export default function CardapioPage() {
       guarnicoes: (a.guarnicao as ItemEstoque[]) || [],
       salada: (a.salada as ItemEstoque) || null,
       carne: (a.carne as ItemEstoque) || null,
-      extra: tipoExtra && tipoExtra.preco > 0 && escolhasExtra.length > 0
-        ? { tipo: tipoExtra, escolhas: escolhasExtra }
+      extra: tipoExtra && tipoExtra.preco > 0
+        ? extraPedeCarnes(tipoExtra)
+          ? (escolhasExtra.length > 0 ? { tipo: tipoExtra, escolhas: escolhasExtra } : null)
+          : { tipo: tipoExtra, escolhas: [] } // extra simples (ex.: ovo): 1 unidade, sem opcionais
         : null,
     };
     const novasMarmitas = [...marmitas, config];
@@ -327,7 +331,9 @@ export default function CardapioPage() {
     const baseTotal = tipoPedido === 'avulso'
       ? escolhasAvulsas().reduce((s, e) => s + e.item.preco * e.quantidade, 0)
       : marmitas.reduce((soma, m) => {
-          const precoExtra = m.extra ? m.extra.tipo.preco * m.extra.escolhas.reduce((s, e) => s + e.quantidade, 0) : 0;
+          const precoExtra = m.extra
+            ? m.extra.tipo.preco * (m.extra.escolhas.length ? m.extra.escolhas.reduce((s, e) => s + e.quantidade, 0) : 1)
+            : 0;
           const precoCarne = m.carne?.preco || 0;
           const precoMassas = (m.massas || []).reduce((s, msa) => s + msa.preco, 0);
           return soma + m.tamanho.preco + precoCarne + precoExtra + precoMassas;
@@ -348,7 +354,7 @@ export default function CardapioPage() {
     let txt = partes.length ? partes.join(', ') : 'sem acompanhamentos escolhidos';
     if (m.extra) {
       const extraTxt = m.extra.escolhas.map((e) => `${e.quantidade}x ${e.carne.nome}`).join(', ');
-      txt += ` + ${m.extra.tipo.nome}: ${extraTxt}`;
+      txt += extraTxt ? ` + ${m.extra.tipo.nome}: ${extraTxt}` : ` + ${m.extra.tipo.nome}`;
     }
     return txt;
   }
@@ -362,7 +368,11 @@ export default function CardapioPage() {
     if (m.guarnicoes.length) linhas.push(`• Guarnições: ${m.guarnicoes.map((g) => g.nome).join(', ')}`);
     if (m.salada) linhas.push(`• Salada: ${m.salada.nome}`);
     if (m.carne) linhas.push(`• Carne: ${m.carne.nome}`);
-    if (m.extra) linhas.push(`• ${m.extra.tipo.nome}: ${m.extra.escolhas.map((e) => `${e.quantidade}x ${e.carne.nome}`).join(', ')}`);
+    if (m.extra) {
+      linhas.push(m.extra.escolhas.length
+        ? `• ${m.extra.tipo.nome}: ${m.extra.escolhas.map((e) => `${e.quantidade}x ${e.carne.nome}`).join(', ')}`
+        : `• Extra: ${m.extra.tipo.nome}`);
+    }
     if (!linhas.length) linhas.push('• Sem acompanhamentos escolhidos');
     return linhas.join('\n');
   }
@@ -744,7 +754,7 @@ export default function CardapioPage() {
                   }
                   if (cat === 'extra') {
                     const sel = atual.extra as ItemEstoque | undefined;
-                    if (sel && sel.preco > 0) setEtapa('extraCarnes');
+                    if (sel && sel.preco > 0 && extraPedeCarnes(sel)) setEtapa('extraCarnes');
                     else finalizarMarmitaAtual();
                     return;
                   }
