@@ -63,6 +63,9 @@ export default function ImprimirClient({
               ))}
             </div>
           )}
+          {m.extra?.nome && !(m.pedido_marmita_extra_carnes?.length > 0) && (
+            <div>+ {m.extra.nome}</div>
+          )}
         </div>
       ))}
 
