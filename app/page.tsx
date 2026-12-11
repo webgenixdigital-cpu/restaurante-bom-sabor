@@ -18,6 +18,9 @@ const NOMES_CATEGORIAS: Record<CategoriaId, string> = {
 };
 const PULAVEL: Partial<Record<CategoriaId, boolean>> = { arroz: true, feijao: true, salada: true, carne: true };
 const QTD_GUARNICOES = 3;
+// Grupos de adicionais (categorias avulsas): bebidas e sobremesas têm pergunta Sim/Não antes
+const ehCatBebida = (c: Categoria) => normalizar(`${c.id} ${c.nome}`).includes('bebida');
+const ehCatSobremesa = (c: Categoria) => normalizar(`${c.id} ${c.nome}`).includes('sobremesa');
 const CHAVE_CLIENTE = 'bomsabor:cliente'; // dados lembrados no aparelho do cliente
 // Feijoada completa: prato pronto, já inclui todos os acompanhamentos
 const ehFeijoada = (i?: ItemEstoque | null) => !!i && i.nome.toLowerCase().includes('feijoada');
@@ -50,7 +53,7 @@ function rotuloTaxa(b: Bairro) {
 
 type Etapa =
   | 'nome' | 'tipoPedido' | 'modo' | 'endereco' | 'quantidade' | 'modoMarmitas'
-  | CategoriaId | 'desejaMassa' | 'escolherMassa' | 'extraCarnes' | 'itensAvulsos' | 'bebidasSobremesas' | 'pagamento' | 'resumo';
+  | CategoriaId | 'desejaMassa' | 'escolherMassa' | 'extraCarnes' | 'itensAvulsos' | 'desejaBebida' | 'escolherBebida' | 'desejaSobremesa' | 'escolherSobremesa' | 'outrosAdicionais' | 'pagamento' | 'resumo';
 
 export default function CardapioPage() {
   const supabase = useMemo(() => createClient(), []);
@@ -83,6 +86,8 @@ export default function CardapioPage() {
   const [extraQuantidades, setExtraQuantidades] = useState<Record<string, number>>({});
   const [avulsoQuantidades, setAvulsoQuantidades] = useState<Record<string, number>>({});
   const [extrasQuantidades, setExtrasQuantidades] = useState<Record<string, number>>({});
+  const [desejaBebida, setDesejaBebida] = useState<'sim' | 'nao' | null>(null);
+  const [desejaSobremesa, setDesejaSobremesa] = useState<'sim' | 'nao' | null>(null);
   const [marmitas, setMarmitas] = useState<MarmitaConfig[]>([]);
 
   const [etapa, setEtapa] = useState<Etapa>('nome');
@@ -276,6 +281,84 @@ export default function CardapioPage() {
   return categoriasExtras.flatMap((c) => itensPorCategoria[c.id] || []);
 }
 
+  const catsBebida = categoriasExtras.filter(ehCatBebida);
+  const catsSobremesa = categoriasExtras.filter((c) => !ehCatBebida(c) && ehCatSobremesa(c));
+  const catsOutros = categoriasExtras.filter((c) => !ehCatBebida(c) && !ehCatSobremesa(c));
+  const temItens = (cats: Categoria[]) => cats.some((c) => (itensPorCategoria[c.id] || []).length > 0);
+
+  // Sequência após montar as marmitas: bebida? → sobremesa? → outros adicionais → pagamento
+  function etapaAposSobremesa(): Etapa {
+    return temItens(catsOutros) ? 'outrosAdicionais' : 'pagamento';
+  }
+  function etapaAposBebida(): Etapa {
+    return temItens(catsSobremesa) ? 'desejaSobremesa' : etapaAposSobremesa();
+  }
+  function etapaAposMarmitas(): Etapa {
+    return temItens(catsBebida) ? 'desejaBebida' : etapaAposBebida();
+  }
+  // Etapa anterior a cada ponto da sequência (null = não há como voltar, marmitas já fechadas)
+  function etapaAntesSobremesa(): Etapa | null {
+    if (temItens(catsBebida)) return desejaBebida === 'sim' ? 'escolherBebida' : 'desejaBebida';
+    return null;
+  }
+  function etapaAntesOutros(): Etapa | null {
+    if (temItens(catsSobremesa)) return desejaSobremesa === 'sim' ? 'escolherSobremesa' : 'desejaSobremesa';
+    return etapaAntesSobremesa();
+  }
+  function etapaAntesPagamento(): Etapa | null {
+    return temItens(catsOutros) ? 'outrosAdicionais' : etapaAntesOutros();
+  }
+
+  // Zera as quantidades dos itens de um grupo (quando o cliente responde "Não")
+  function limparQuantidades(cats: Categoria[]) {
+    const ids = new Set(cats.flatMap((c) => (itensPorCategoria[c.id] || []).map((i) => i.id)));
+    setExtrasQuantidades((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.has(id))));
+  }
+
+  // Lista de itens adicionais (com quantidade) das categorias informadas
+  function listaAdicionais(cats: Categoria[]) {
+    const escolhidos = escolhasExtrasItens().filter((e) =>
+      cats.some((c) => (itensPorCategoria[c.id] || []).some((i) => i.id === e.item.id)));
+    return (
+      <>
+            {cats.map((c) => {
+  const itens = itensPorCategoria[c.id] || [];
+  if (itens.length === 0) return null;
+  return (
+    <div key={c.id} className="mb-4">
+      <p className="text-xs font-bold text-orange-dark uppercase tracking-wide mb-2">
+        {c.nome}
+      </p>
+                  <div className="flex flex-col gap-2">
+                    {itens.map((item) => {
+                      const qtd = extrasQuantidades[item.id] || 0;
+                      return (
+                        <div key={item.id} className="flex items-center justify-between px-4 py-3 rounded-xl bg-cream">
+                          <span className="font-semibold text-sm flex items-center gap-1.5">
+                            {item.emoji} {item.nome}
+                            <span className="text-green-dark font-bold text-xs">R$ {item.preco.toFixed(2)}</span>
+                          </span>
+                          <div className="flex items-center gap-3 flex-shrink-0">
+                            <button className="qtybtn-sm" onClick={() => ajustarQtdExtraItem(item.id, -1)}>−</button>
+                            <span className="w-5 text-center font-bold">{qtd}</span>
+                            <button className="qtybtn-sm" onClick={() => ajustarQtdExtraItem(item.id, 1)}>+</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            {escolhidos.length > 0 && (
+              <p className="text-sm font-bold text-green-dark mt-1 text-right">
+                Subtotal: R$ {escolhidos.reduce((s, e) => s + e.item.preco * e.quantidade, 0).toFixed(2)}
+              </p>
+            )}
+      </>
+    );
+  }
+
   function escolhasExtrasItens(): ItemAvulsoEscolha[] {
     const disponiveis = itensExtrasDisponiveis();
     return Object.entries(extrasQuantidades)
@@ -324,7 +407,7 @@ export default function CardapioPage() {
         for (let i = 1; i < quantidade; i++) novasMarmitas.push(config);
         setMarmitas(novasMarmitas);
       }
-      setEtapa('bebidasSobremesas');
+      setEtapa(etapaAposMarmitas());
     }
   }
     const total = useMemo(() => {
@@ -805,48 +888,69 @@ export default function CardapioPage() {
           );
         })()}
 
-        {etapa === 'bebidasSobremesas' && (
-          <Step titulo="Quer adicionar algo mais?">
-            {categoriasExtras.map((c) => {
-  const itens = itensPorCategoria[c.id] || [];
-  if (itens.length === 0) return null;
-  return (
-    <div key={c.id} className="mb-4">
-      <p className="text-xs font-bold text-orange-dark uppercase tracking-wide mb-2">
-        {c.nome}
-      </p>
-                  <div className="flex flex-col gap-2">
-                    {itens.map((item) => {
-                      const qtd = extrasQuantidades[item.id] || 0;
-                      return (
-                        <div key={item.id} className="flex items-center justify-between px-4 py-3 rounded-xl bg-cream">
-                          <span className="font-semibold text-sm flex items-center gap-1.5">
-                            {item.emoji} {item.nome}
-                            <span className="text-green-dark font-bold text-xs">R$ {item.preco.toFixed(2)}</span>
-                          </span>
-                          <div className="flex items-center gap-3 flex-shrink-0">
-                            <button className="qtybtn-sm" onClick={() => ajustarQtdExtraItem(item.id, -1)}>−</button>
-                            <span className="w-5 text-center font-bold">{qtd}</span>
-                            <button className="qtybtn-sm" onClick={() => ajustarQtdExtraItem(item.id, 1)}>+</button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-            {itensExtrasDisponiveis().length === 0 && (
-              <p className="text-sm text-ink/60">Nenhum item adicional disponível hoje.</p>
-            )}
-            {escolhasExtrasItens().length > 0 && (
-              <p className="text-sm font-bold text-green-dark mt-1 text-right">
-                Subtotal adicionais: R$ {escolhasExtrasItens().reduce((s, e) => s + e.item.preco * e.quantidade, 0).toFixed(2)}
-              </p>
-            )}
-            <Botoes onNext={() => setEtapa('pagamento')} />
+        {etapa === 'desejaBebida' && (
+          <Step titulo="Alguma bebida hoje?">
+            <Opcoes
+              itens={[{ id: 'sim', nome: '🥤 Sim, quero bebida' } as any, { id: 'nao', nome: '➡️ Não, obrigado' } as any]}
+              selecionado={desejaBebida ? [{ id: desejaBebida } as any] : []}
+              onSelect={(i) => setDesejaBebida(i.id as any)}
+            />
+            <Botoes
+              onNext={() => {
+                if (desejaBebida === 'sim') return setEtapa('escolherBebida');
+                limparQuantidades(catsBebida);
+                setEtapa(etapaAposBebida());
+              }}
+              disabled={!desejaBebida}
+            />
           </Step>
         )}
+
+        {etapa === 'escolherBebida' && (
+          <Step titulo="Escolha sua bebida">
+            {listaAdicionais(catsBebida)}
+            <Botoes onBack={() => setEtapa('desejaBebida')} onNext={() => setEtapa(etapaAposBebida())} />
+          </Step>
+        )}
+
+        {etapa === 'desejaSobremesa' && (() => {
+          const voltar = etapaAntesSobremesa();
+          return (
+            <Step titulo="Quer uma sobremesa?">
+              <Opcoes
+                itens={[{ id: 'sim', nome: '🍮 Sim, quero sobremesa' } as any, { id: 'nao', nome: '➡️ Não, obrigado' } as any]}
+                selecionado={desejaSobremesa ? [{ id: desejaSobremesa } as any] : []}
+                onSelect={(i) => setDesejaSobremesa(i.id as any)}
+              />
+              <Botoes
+                onBack={voltar ? () => setEtapa(voltar) : undefined}
+                onNext={() => {
+                  if (desejaSobremesa === 'sim') return setEtapa('escolherSobremesa');
+                  limparQuantidades(catsSobremesa);
+                  setEtapa(etapaAposSobremesa());
+                }}
+                disabled={!desejaSobremesa}
+              />
+            </Step>
+          );
+        })()}
+
+        {etapa === 'escolherSobremesa' && (
+          <Step titulo="Escolha sua sobremesa">
+            {listaAdicionais(catsSobremesa)}
+            <Botoes onBack={() => setEtapa('desejaSobremesa')} onNext={() => setEtapa(etapaAposSobremesa())} />
+          </Step>
+        )}
+
+        {etapa === 'outrosAdicionais' && (() => {
+          const voltar = etapaAntesOutros();
+          return (
+            <Step titulo="Quer adicionar algo mais?">
+              {listaAdicionais(catsOutros)}
+              <Botoes onBack={voltar ? () => setEtapa(voltar) : undefined} onNext={() => setEtapa('pagamento')} />
+            </Step>
+          );
+        })()}
 
         {etapa === 'pagamento' && (
           <Step titulo="Forma de pagamento">
@@ -871,7 +975,7 @@ export default function CardapioPage() {
               </div>
             )}
             <Botoes
-              onBack={() => setEtapa('bebidasSobremesas')}
+              onBack={etapaAntesPagamento() ? () => setEtapa(etapaAntesPagamento() as Etapa) : undefined}
               onNext={() => setEtapa('resumo')}
               disabled={!pagamento}
             />
