@@ -279,6 +279,12 @@ export default function CardapioPage() {
   const catsOutros = categoriasExtras.filter((c) => !ehCatBebida(c) && !ehCatSobremesa(c));
   const temItens = (cats: Categoria[]) => cats.some((c) => (itensPorCategoria[c.id] || []).length > 0);
 
+  // Sem massa ligada no dia, a pergunta da massa não aparece
+  const temMassa = (itensPorCategoria.massa || []).length > 0;
+  const temFeijoada = (itensPorCategoria.feijao || []).some(ehFeijoada);
+  const etapaMassaOuArroz: Etapa = temMassa ? 'desejaMassa' : 'arroz';
+  const etapaAntesMassa: Etapa = temFeijoada ? 'escolhaPrato' : 'tamanho';
+
   // Sequência após montar as marmitas: bebida? → sobremesa? → outros adicionais → pagamento
   function etapaAposSobremesa(): Etapa {
     return temItens(catsOutros) ? 'outrosAdicionais' : 'pagamento';
@@ -742,7 +748,7 @@ export default function CardapioPage() {
                 onBack={() => setEtapa('tamanho')}
                 onNext={() => {
                   if (escolhaPrato === 'montar') {
-                    setEtapa('desejaMassa');
+                    setEtapa(etapaMassaOuArroz);
                     return;
                   }
                   const f = feijoadas.find((x) => x.id === escolhaPrato);
@@ -764,8 +770,7 @@ export default function CardapioPage() {
               onSelect={(i) => setDesejaMassa(i.id as any)}
             />
             <Botoes
-                           onBack={() => setEtapa((itensPorCategoria.feijao || []).some(ehFeijoada) ? 'escolhaPrato' : 'tamanho')}
-                           
+              onBack={() => setEtapa(etapaAntesMassa)}
               onNext={() => setEtapa(desejaMassa === 'sim' ? 'escolherMassa' : 'arroz')}
               disabled={!desejaMassa}
             />
@@ -824,15 +829,14 @@ export default function CardapioPage() {
                 onBack={() => {
                   const idx = ORDEM_CATEGORIAS.indexOf(cat);
                   if (idx === 0) setEtapa(quantidade > 1 ? 'modoMarmitas' : 'quantidade');
-                  else if (cat === 'arroz') setEtapa('desejaMassa');
+                  else if (cat === 'arroz') setEtapa(temMassa ? 'desejaMassa' : etapaAntesMassa);
                   else setEtapa(ORDEM_CATEGORIAS[idx - 1] as Etapa);
                 }}
                 onSkip={PULAVEL[cat] ? () => pularEtapa(cat) : undefined}
                 onNext={() => {
                                     if (cat === 'tamanho') {
-                    const temFeijoada = (itensPorCategoria.feijao || []).some(ehFeijoada);
                     setEscolhaPrato(null);
-                    setEtapa(temFeijoada ? 'escolhaPrato' : 'desejaMassa');
+                    setEtapa(temFeijoada ? 'escolhaPrato' : etapaMassaOuArroz);
                     return;
                   }
                   if (cat === 'extra') {
