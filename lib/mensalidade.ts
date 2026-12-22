@@ -8,6 +8,7 @@ export function valorDaCompetencia(competencia: string): number {
 }
 const DIA_VENCIMENTO = 25;
 const DIAS_AVISO = 5;
+const LIMITE_ASAAS_MS = 1500; // espera máxima pelo Asaas quando a mensalidade ainda não venceu
 
 export type EstadoMensalidade = {
   bloqueado: boolean;
@@ -41,33 +42,40 @@ export async function estadoMensalidade(): Promise<EstadoMensalidade | null> {
     const competencia = hoje.slice(0, 7);
     const vencimento = `${competencia}-${DIA_VENCIMENTO}`;
 
-    // garante o registro do mês atual
-    await supabase
-      .from('mensalidades')
-      .upsert(
-        { competencia, vencimento, valor: valorDaCompetencia(competencia) },
-        { onConflict: 'competencia', ignoreDuplicates: true }
-      );
+    const buscar = () =>
+      supabase
+        .from('mensalidades')
+        .select('id, status, competencia, vencimento, valor, asaas_payment_id')
+        .or(`status.eq.pendente,competencia.eq.${competencia}`)
+        .order('vencimento');
 
-    const { data, error } = await supabase
-      .from('mensalidades')
-      .select('id, status, competencia, vencimento, valor, asaas_payment_id')
-      .eq('status', 'pendente')
-      .order('vencimento');
+    let { data, error } = await buscar();
     if (error) throw error;
 
-    let pendentes = data || [];
+    // garante o registro do mês atual (só grava na primeira abertura do mês)
+    if (!data?.some((m) => m.competencia === competencia)) {
+      await supabase
+        .from('mensalidades')
+        .upsert(
+          { competencia, vencimento, valor: valorDaCompetencia(competencia) },
+          { onConflict: 'competencia', ignoreDuplicates: true }
+        );
+      ({ data, error } = await buscar());
+      if (error) throw error;
+    }
+
+    let pendentes = (data || []).filter((m) => m.status === 'pendente');
 
     // Se já existe cobrança gerada, confere no Asaas se foi paga (o webhook é só reforço)
-    for (const m of pendentes.filter((x) => x.asaas_payment_id)) {
-      let pago = false;
-      try {
-        pago = await verificarEMarcarPago(m);
-      } catch {
-        pago = false;
-      }
-      if (pago) pendentes = pendentes.filter((x) => x.id !== m.id);
-    }
+    // Antes do vencimento a consulta só decide o aviso, então não pode segurar a abertura do painel.
+    const pagos = await Promise.all(
+      pendentes.map((m) =>
+        m.asaas_payment_id
+          ? verificarEMarcarPago(m, m.vencimento < hoje ? undefined : LIMITE_ASAAS_MS).catch(() => false)
+          : false
+      )
+    );
+    pendentes = pendentes.filter((_, i) => !pagos[i]);
 
     // qualquer mensalidade pendente já vencida bloqueia
     const vencida = pendentes.find((m) => m.vencimento < hoje);

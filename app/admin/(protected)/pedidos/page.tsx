@@ -1,9 +1,19 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import type { Pedido } from '@/lib/types';
+import { limitesPeriodo, mesDe, semanaDe, type Periodo } from '@/lib/periodo';
+
+type TipoFiltro = 'hoje' | 'data' | 'semana' | 'mes';
+const TIPOS: [TipoFiltro, string][] = [['hoje', 'Hoje'], ['data', 'Data'], ['semana', 'Semana'], ['mes', 'Mês']];
+const MESES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+const PRIMEIRO_ANO = 2026; // ano em que o sistema começou a receber pedidos
+const LOTE = 1000; // máximo de linhas que o Supabase devolve por consulta
 
 const STATUS_LABEL: Record<Pedido['status'], string> = {
   novo: 'Novo', preparando: 'Preparando', pronto: 'Pronto', entregue: 'Entregue', cancelado: 'Cancelado',
@@ -16,9 +26,6 @@ const STATUS_COR: Record<Pedido['status'], string> = {
 // Dia no horário de Brasília (AAAA-MM-DD), independente do fuso do aparelho
 function diaBR(data: Date) {
   return data.toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
-}
-function diaDe(dataIso: string) {
-  return diaBR(new Date(dataIso));
 }
 function formatarDia(diaIso: string) {
   const [ano, mes, dia] = diaIso.split('-');
@@ -49,7 +56,14 @@ function formatarTelefone(t: string) {
 export default function PedidosPage() {
   const supabase = useMemo(() => createClient(), []);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
-const [diaSelecionado, setDiaSelecionado] = useState<string>('hoje');
+  // busca = null mostra sempre os pedidos de hoje; os outros períodos só são buscados pelo filtro
+  const [busca, setBusca] = useState<{ tipo: TipoFiltro; periodo: Periodo } | null>(null);
+  const [tipoFiltro, setTipoFiltro] = useState<TipoFiltro>('hoje');
+  const [diaFiltro, setDiaFiltro] = useState('');
+  const [mesFiltro, setMesFiltro] = useState('');
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState(false);
+  const ultimaBusca = useRef(0);
   const [expandido, setExpandido] = useState<Record<string, boolean>>({});
   const [detalhes, setDetalhes] = useState<Record<string, any[]>>({});
   const [carregandoDetalhe, setCarregandoDetalhe] = useState<Record<string, boolean>>({});
@@ -62,17 +76,49 @@ useEffect(() => {
   return () => clearInterval(t);
 }, []);
 
-  useEffect(() => {
-    async function carregar() {
-      const { data } = await supabase.from('pedidos').select('*').order('created_at', { ascending: false }).limit(5000);
-      
-      setPedidos(data || []);
-    }
-    carregar();
+  const inicio = busca?.periodo.inicio ?? hojeStr;
+  const fim = busca?.periodo.fim ?? hojeStr;
 
+  const carregar = useCallback(async () => {
+    const numero = ++ultimaBusca.current;
+    const { de, ate } = limitesPeriodo({ inicio, fim });
+    const lista: Pedido[] = [];
+    let falhou = false;
+    for (;;) {
+      const { data, error } = await supabase
+        .from('pedidos')
+        .select('*')
+        .gte('created_at', de)
+        .lt('created_at', ate)
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(lista.length, lista.length + LOTE - 1);
+      // Outra busca começou depois desta: descarta a resposta antiga
+      if (numero !== ultimaBusca.current) return;
+      if (error) { falhou = true; break; }
+      lista.push(...(data || []));
+      if (!data || data.length < LOTE) break;
+    }
+    setErro(falhou);
+    if (!falhou) setPedidos(lista);
+    setCarregando(false);
+  }, [supabase, inicio, fim]);
+
+  useEffect(() => {
+    // Trocou o período: não mantém na tela a lista do período anterior
+    setPedidos([]);
+    setCarregando(true);
+    carregar();
+    return () => { ultimaBusca.current++; };
+  }, [carregar]);
+
+  // Uma única conexão de tempo real; ela sempre recarrega o período que está na tela
+  const carregarAtual = useRef(carregar);
+  useEffect(() => { carregarAtual.current = carregar; }, [carregar]);
+  useEffect(() => {
     const canal = supabase
       .channel('pedidos-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pedidos' }, () => carregar())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pedidos' }, () => carregarAtual.current())
       .subscribe();
 
     return () => { supabase.removeChannel(canal); };
@@ -90,6 +136,21 @@ useEffect(() => {
     if (aviso !== 'erro_status' && aviso !== 'ja_iniciado') {
       setPedidos((prev) => prev.map((x) => (x.id === id && x.status === 'novo' ? { ...x, status: 'preparando' } : x)));
     }
+  }
+
+  function escolherTipo(tipo: TipoFiltro) {
+    setTipoFiltro(tipo);
+    if (tipo === 'hoje') setBusca(null);
+    if (!diaFiltro) setDiaFiltro(hojeStr);
+    if (!mesFiltro) setMesFiltro(hojeStr.slice(0, 7));
+  }
+
+  function buscar(e: React.FormEvent) {
+    e.preventDefault();
+    if (tipoFiltro === 'mes') setBusca({ tipo: 'mes', periodo: mesDe(mesFiltro) });
+    else if (!diaFiltro) return;
+    else if (tipoFiltro === 'semana') setBusca({ tipo: 'semana', periodo: semanaDe(diaFiltro) });
+    else setBusca({ tipo: 'data', periodo: { inicio: diaFiltro, fim: diaFiltro } });
   }
 
   async function mudarStatus(id: string, status: Pedido['status']) {
@@ -134,38 +195,90 @@ useEffect(() => {
     }
   }
 
-  const diaEfetivo = diaSelecionado === 'hoje' ? hojeStr : diaSelecionado;
-const diasAnteriores = Array.from(new Set(pedidos.map((p) => diaDe(p.created_at))))
-  .filter((d) => d !== hojeStr)
-  .sort((a, b) => b.localeCompare(a));
-const pedidosFiltrados = diaEfetivo === 'todos' ? pedidos : pedidos.filter((p) => diaDe(p.created_at) === diaEfetivo);
+  const ehHoje = inicio === hojeStr && fim === hojeStr;
+  const descricaoPeriodo = busca?.tipo === 'mes'
+    ? `${MESES[Number(inicio.slice(5, 7)) - 1]} de ${inicio.slice(0, 4)}`
+    : inicio === fim ? formatarDia(inicio) : `${formatarDia(inicio)} a ${formatarDia(fim)}`;
+  const anoAtual = Number(hojeStr.slice(0, 4));
+  const anos = Array.from({ length: Math.max(1, anoAtual - PRIMEIRO_ANO + 1) }, (_, i) => anoAtual - i);
 
-
-  // Dashboard: acompanha o filtro escolhido (um dia específico ou todos os dias)
-  const pedidosValidos = pedidosFiltrados.filter((p) => p.status !== 'cancelado');
+  // Dashboard: acompanha o filtro escolhido (hoje, data, semana ou mês)
+  const pedidosValidos = pedidos.filter((p) => p.status !== 'cancelado');
   const faturamento = pedidosValidos.reduce((s, p) => s + totalComTaxa(p), 0);
   const entregas = pedidosValidos.filter((p) => p.modo === 'entrega').length;
   const retiradas = pedidosValidos.filter((p) => p.modo === 'retirada').length;
-const rotuloPeriodo = diaEfetivo === 'todos' ? 'no total' : diaEfetivo === hojeStr ? 'hoje' : `em ${formatarDia(diaEfetivo)}`;
-  
+  const rotuloPeriodo = ehHoje ? 'hoje' : busca?.tipo === 'semana' ? 'na semana' : busca?.tipo === 'mes' ? 'no mês' : `em ${descricaoPeriodo}`;
+
 return (
     <div className="max-w-4xl mx-auto">
            <h1 className="text-lg sm:text-xl font-bold text-green-dark mb-4">Pedidos</h1>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <span className="text-sm font-semibold text-ink/60">Filtrar por dia</span>
-        <select
-  value={diaSelecionado}
-  onChange={(e) => setDiaSelecionado(e.target.value)}
-  className="text-sm border rounded-lg px-3 py-2 bg-white"
->
-  <option value="hoje">Hoje ({formatarDia(hojeStr)})</option>
-  {diasAnteriores.map((d) => (
-    <option key={d} value={d}>{formatarDia(d)}</option>
-  ))}
-  <option value="todos">Todos os dias</option>
-</select>
-      </div>
+      <form onSubmit={buscar} className="bg-white rounded-2xl shadow p-3 sm:p-4 mb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-semibold text-ink/60 mr-1">Buscar pedidos por</span>
+          {TIPOS.map(([tipo, nome]) => (
+            <button
+              key={tipo}
+              type="button"
+              aria-pressed={tipoFiltro === tipo}
+              onClick={() => escolherTipo(tipo)}
+              className={`text-sm font-semibold px-3 py-1.5 rounded-lg border transition ${tipoFiltro === tipo ? 'bg-green-dark text-white border-green-dark' : 'bg-white border-ink/10 text-ink/60 hover:bg-cream'}`}
+            >
+              {nome}
+            </button>
+          ))}
+        </div>
+
+        {tipoFiltro !== 'hoje' && (
+          <div className="flex flex-wrap items-center gap-2 mt-3">
+            {tipoFiltro === 'mes' ? (
+              <>
+                <select
+                  aria-label="Mês"
+                  value={mesFiltro.slice(5)}
+                  onChange={(e) => setMesFiltro(`${mesFiltro.slice(0, 4)}-${e.target.value}`)}
+                  className="text-sm border rounded-lg px-3 py-2 bg-white"
+                >
+                  {MESES.map((nome, i) => <option key={nome} value={String(i + 1).padStart(2, '0')}>{nome}</option>)}
+                </select>
+                <select
+                  aria-label="Ano"
+                  value={mesFiltro.slice(0, 4)}
+                  onChange={(e) => setMesFiltro(`${e.target.value}-${mesFiltro.slice(5)}`)}
+                  className="text-sm border rounded-lg px-3 py-2 bg-white"
+                >
+                  {anos.map((ano) => <option key={ano} value={ano}>{ano}</option>)}
+                </select>
+              </>
+            ) : (
+              <input
+                type="date"
+                required
+                aria-label={tipoFiltro === 'semana' ? 'Um dia da semana desejada' : 'Data'}
+                max={hojeStr}
+                value={diaFiltro}
+                onChange={(e) => setDiaFiltro(e.target.value)}
+                className="text-sm border rounded-lg px-3 py-2 bg-white"
+              />
+            )}
+            <button type="submit" className="bg-orange text-white text-sm font-bold px-4 py-2 rounded-lg">Buscar</button>
+            {tipoFiltro === 'semana' && (
+              <span className="text-xs text-ink/50">Escolha qualquer dia: a busca traz a semana inteira, de segunda a domingo.</span>
+            )}
+          </div>
+        )}
+      </form>
+
+      <p className="text-sm font-semibold text-ink/70 mb-3" aria-live="polite">
+        {ehHoje ? `Pedidos de hoje (${descricaoPeriodo})` : `Pedidos de ${descricaoPeriodo}`}
+        {carregando && <span className="font-normal text-ink/40"> · carregando…</span>}
+      </p>
+      {erro && (
+        <p className="text-sm text-red-600 mb-3">
+          Não foi possível carregar os pedidos.{' '}
+          <button type="button" onClick={() => carregar()} className="underline font-semibold">Tentar de novo</button>
+        </p>
+      )}
 
       {/* Dashboard: acompanha o filtro escolhido */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 mb-2">
@@ -187,16 +300,16 @@ return (
         </div>
       </div>
       <p className="text-xs text-ink/40 mb-5">
-Valores {diaEfetivo === 'todos' ? 'somados de todos os dias' : `de ${formatarDia(diaEfetivo)}`}. O faturamento inclui ...
+        Valores de {descricaoPeriodo}. O faturamento inclui ...
       </p>
 
       <div className="flex flex-col gap-3">
-{pedidosFiltrados.length === 0 && (
-  <p className="text-ink/40 text-sm">
-    Nenhum pedido {diaEfetivo === 'todos' ? 'registrado' : diaEfetivo === hojeStr ? 'hoje ainda' : 'neste dia'}.
-  </p>
-)}
-        {pedidosFiltrados.map((p) => {
+        {pedidos.length === 0 && !carregando && !erro && (
+          <p className="text-ink/40 text-sm">
+            Nenhum pedido {ehHoje ? 'hoje ainda' : 'neste período'}.
+          </p>
+        )}
+        {pedidos.map((p) => {
           const taxaEditando = taxasEditando[p.id];
           const aviso = AVISO_CLIENTE[avisos[p.id]];
           return (

@@ -28,10 +28,13 @@ export default function EstoquePage() {
 
   useEffect(() => {
     async function carregar() {
-      const resp = await fetch('/api/admin/categorias');
-if (resp.ok) setCategorias(await resp.json());
-      const { data: todosItens } = await supabase.from('itens_estoque').select('*').eq('ativo_cadastro', true).order('ordem');
-      const { data: disp } = await supabase.from('disponibilidade_dia').select('*').eq('data', hoje);
+      // consultas independentes: rodam juntas
+      const [resp, { data: todosItens }, { data: disp }] = await Promise.all([
+        fetch('/api/admin/categorias'),
+        supabase.from('itens_estoque').select('*').eq('ativo_cadastro', true).order('ordem'),
+        supabase.from('disponibilidade_dia').select('item_id, disponivel').eq('data', hoje),
+      ]);
+      if (resp.ok) setCategorias(await resp.json());
 
       setItens(todosItens || []);
       const mapa: Record<string, boolean> = {};
