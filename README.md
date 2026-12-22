@@ -49,6 +49,19 @@ na Vercel. A única diferença é que agora **precisa configurar as variáveis
 de ambiente lá também**: Settings → Environment Variables → adicione as
 mesmas do `.env.local`.
 
+## Aviso no WhatsApp ao preparar
+
+Ao clicar em **Preparar** (ou mudar o status de Novo para Preparando), o
+servidor envia uma mensagem ao cliente pela Evolution API v2, a mesma usada
+no Genix Agenda. Variáveis (só servidor):
+
+- `EVOLUTION_API_URL`: endereço do servidor da Evolution
+- `EVOLUTION_INSTANCE`: nome da instância conectada ao número que envia
+- `EVOLUTION_INSTANCE_TOKEN`: token dessa instância (não a chave global)
+
+Sem elas, o pedido muda de status normalmente e o painel informa que o
+cliente não foi avisado.
+
 ## Sobre a integração com iFood
 
 O iFood tem uma **Partner API** oficial que permite:

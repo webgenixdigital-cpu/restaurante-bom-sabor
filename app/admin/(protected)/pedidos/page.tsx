@@ -27,6 +27,18 @@ function formatarDia(diaIso: string) {
 function totalComTaxa(p: Pedido) {
   return Number(p.total) + (p.modo === 'entrega' ? Number(p.taxa_entrega || 0) : 0);
 }
+const AVISO_CLIENTE: Record<string, { texto: string; ok?: boolean }> = {
+  enviando: { texto: 'Avisando o cliente no WhatsApp…', ok: true },
+  enviado: { texto: '✓ Cliente avisado no WhatsApp', ok: true },
+  ja_iniciado: { texto: 'Este pedido já tinha saído de "Novo". Nenhuma mensagem foi enviada agora.', ok: true },
+  sem_telefone: { texto: 'Pedido sem telefone: o cliente não foi avisado.' },
+  numero_invalido: { texto: 'Este telefone não tem WhatsApp: o cliente não foi avisado.' },
+  nao_configurado: { texto: 'Cliente não avisado: o WhatsApp automático ainda não foi configurado.' },
+  desconectado: { texto: 'Cliente não avisado: o WhatsApp do restaurante está desconectado.' },
+  incerto: { texto: 'O WhatsApp não respondeu a tempo. Confira na conversa se o aviso chegou.' },
+  falhou: { texto: 'Não foi possível avisar o cliente no WhatsApp.' },
+  erro_status: { texto: 'Não foi possível iniciar o preparo. Tente de novo.' },
+};
 function formatarTelefone(t: string) {
   const d = t.replace(/\D/g, '');
   if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
@@ -42,6 +54,7 @@ const [diaSelecionado, setDiaSelecionado] = useState<string>('hoje');
   const [detalhes, setDetalhes] = useState<Record<string, any[]>>({});
   const [carregandoDetalhe, setCarregandoDetalhe] = useState<Record<string, boolean>>({});
   const [taxasEditando, setTaxasEditando] = useState<Record<string, string>>({});
+  const [avisos, setAvisos] = useState<Record<string, string>>({}); // resultado do aviso ao cliente, por pedido
 
 const [hojeStr, setHojeStr] = useState(() => diaBR(new Date()));
 useEffect(() => {
@@ -65,7 +78,23 @@ useEffect(() => {
     return () => { supabase.removeChannel(canal); };
   }, [supabase]);
 
+  // Novo → Preparando passa pelo servidor, que também avisa o cliente no WhatsApp
+  async function preparar(id: string) {
+    setAvisos((prev) => ({ ...prev, [id]: 'enviando' }));
+    let aviso = 'erro_status';
+    try {
+      const res = await fetch(`/api/admin/pedidos/${id}/preparar`, { method: 'POST' });
+      if (res.ok) aviso = (await res.json()).aviso;
+    } catch {}
+    setAvisos((prev) => ({ ...prev, [id]: aviso }));
+    if (aviso !== 'erro_status' && aviso !== 'ja_iniciado') {
+      setPedidos((prev) => prev.map((x) => (x.id === id && x.status === 'novo' ? { ...x, status: 'preparando' } : x)));
+    }
+  }
+
   async function mudarStatus(id: string, status: Pedido['status']) {
+    const atual = pedidos.find((x) => x.id === id)?.status;
+    if (atual === 'novo' && status === 'preparando') return preparar(id);
     await supabase.from('pedidos').update({ status }).eq('id', id);
   }
 
@@ -169,6 +198,7 @@ Valores {diaEfetivo === 'todos' ? 'somados de todos os dias' : `de ${formatarDia
 )}
         {pedidosFiltrados.map((p) => {
           const taxaEditando = taxasEditando[p.id];
+          const aviso = AVISO_CLIENTE[avisos[p.id]];
           return (
             <div key={p.id} className="bg-white rounded-2xl shadow p-4">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -202,6 +232,15 @@ Valores {diaEfetivo === 'todos' ? 'somados de todos os dias' : `de ${formatarDia
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap sm:flex-shrink-0">
+                  {p.status === 'novo' && (
+                    <button
+                      onClick={() => preparar(p.id)}
+                      disabled={avisos[p.id] === 'enviando'}
+                      className="bg-green text-white text-sm font-bold px-4 py-2 rounded-lg whitespace-nowrap w-full sm:w-auto disabled:opacity-50"
+                    >
+                      👨‍🍳 Preparar
+                    </button>
+                  )}
                   <select
                     value={p.status}
                     onChange={(e) => mudarStatus(p.id, e.target.value as Pedido['status'])}
@@ -225,6 +264,12 @@ Valores {diaEfetivo === 'todos' ? 'somados de todos os dias' : `de ${formatarDia
                   </button>
                 </div>
               </div>
+
+              {aviso && (
+                <p role="status" className={`mt-2 text-xs font-semibold ${aviso.ok ? 'text-green-dark' : 'text-red-600'}`}>
+                  {aviso.texto}
+                </p>
+              )}
 
               {p.modo === 'entrega' && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-sm bg-cream rounded-lg px-3 py-2">
