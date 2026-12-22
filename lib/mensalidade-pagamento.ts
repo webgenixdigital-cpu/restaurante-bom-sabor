@@ -7,12 +7,13 @@ const PAGO_ASAAS = ['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'];
 
 // Consulta a cobrança direto no Asaas e, se estiver paga, marca a mensalidade como paga.
 // A confirmação vem sempre desta consulta autenticada, nunca do corpo do webhook.
-export async function verificarEMarcarPago(m: Linha): Promise<boolean> {
+export async function verificarEMarcarPago(m: Linha, limiteMs?: number): Promise<boolean> {
   if (m.status === 'pago') return true;
   if (!m.asaas_payment_id) return false;
 
   const p = await asaas<{ status: string; value: number; paymentDate?: string; clientPaymentDate?: string }>(
-    `/payments/${m.asaas_payment_id}`
+    `/payments/${m.asaas_payment_id}`,
+    { limiteMs }
   );
   if (!PAGO_ASAAS.includes(p.status)) return false;
 

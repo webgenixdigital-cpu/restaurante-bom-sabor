@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import logo from '@/assets/logo.webp';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/server';
 import LogoutButton from '@/components/LogoutButton';
@@ -8,12 +9,15 @@ import AvisoMensalidade from '@/components/AvisoMensalidade'; // NOVO
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const supabase = createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  // As duas consultas não dependem uma da outra: rodam juntas para abrir mais rápido
+  const [{ data: { user } }, mensalidade] = await Promise.all([
+    supabase.auth.getUser(),
+    estadoMensalidade(),
+  ]);
 
   if (!user) redirect('/admin/login');
 
   // NOVO: bloqueio e aviso da mensalidade
-  const mensalidade = await estadoMensalidade();
   if (mensalidade?.bloqueado) return <TelaBloqueio mensalidade={mensalidade} />;
 
   return (
@@ -21,8 +25,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       <header className="no-print bg-ink text-white px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <span className="font-bold flex items-center gap-2 text-sm sm:text-base">
           <img
-            src="https://aghojttgeyvxwnvdjevt.supabase.co/storage/v1/object/public/fotos/logo.jpg"
+            src={logo.src}
             alt="Cantina Bom Sabor"
+            width={28}
+            height={28}
             className="w-7 h-7 rounded-full object-cover ring-1 ring-white/20 flex-shrink-0"
           />
           <span className="truncate">Cantina Bom Sabor — Admin</span>

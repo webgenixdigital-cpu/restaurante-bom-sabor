@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
 import type { Categoria, CategoriaId, ItemEstoque, MarmitaConfig, ExtraCarneEscolha, ItemAvulsoEscolha } from '@/lib/types';
 import Capa from '@/components/Capa';
 import RodapeGenix from '@/components/RodapeGenix';
@@ -55,10 +54,25 @@ type Etapa =
   | 'nome' | 'tipoPedido' | 'modo' | 'endereco' | 'quantidade' | 'modoMarmitas'
   | CategoriaId | 'desejaMassa' | 'escolherMassa' | 'extraCarnes' | 'itensAvulsos' | 'desejaBebida' | 'escolherBebida' | 'desejaSobremesa' | 'escolherSobremesa' | 'outrosAdicionais' | 'pagamento' | 'resumo';
 
+type RespostaCardapio = {
+  tamanhos: ItemEstoque[];
+  itens: ItemEstoque[];
+  categorias: Categoria[];
+  bairros: Bairro[];
+};
+
+// Busca tudo o que o cardápio precisa em uma única chamada
+async function carregarCardapio(): Promise<RespostaCardapio> {
+  const resp = await fetch('/api/cardapio', { cache: 'no-store' });
+  if (!resp.ok) throw new Error('Falha ao carregar o cardápio');
+  return resp.json();
+}
+
 export default function CardapioPage() {
-  const supabase = useMemo(() => createClient(), []);
   const [itensPorCategoria, setItensPorCategoria] = useState<Record<string, ItemEstoque[]>>({});
   const [carregando, setCarregando] = useState(true);
+  const [erroCardapio, setErroCardapio] = useState(false);
+  const [tentativa, setTentativa] = useState(0);
   const [categoriasExtras, setCategoriasExtras] = useState<Categoria[]>([]);
 
   const [nome, setNome] = useState('');
@@ -147,54 +161,33 @@ export default function CardapioPage() {
     }
   }, [bairros, bairroIdSalvo]);
     useEffect(() => {
-    async function carregar() {
-      const hoje = new Date().toISOString().slice(0, 10);
+    let ativo = true;
+    setErroCardapio(false);
+    carregarCardapio()
+      .then((c) => {
+        if (!ativo) return;
+        const agrupado: Record<string, ItemEstoque[]> = {};
+        c.itens.forEach((item) => {
+          agrupado[item.categoria_id] = agrupado[item.categoria_id] || [];
+          agrupado[item.categoria_id].push(item);
+        });
+        Object.keys(agrupado).forEach((cat) => {
+          agrupado[cat].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+        });
+        // de segunda a sexta a feijoada completa não é oferecida
+        if (!ehSabadoBR()) {
+          agrupado.feijao = (agrupado.feijao || []).filter((i) => !ehFeijoada(i));
+        }
+        agrupado.tamanho = c.tamanhos;
 
-      const { data: tamanhos } = await supabase
-        .from('itens_estoque')
-        .select('*')
-        .eq('ativo_cadastro', true)
-        .eq('categoria_id', 'tamanho')
-        .order('ordem');
-
-      const { data } = await supabase
-        .from('itens_estoque')
-        .select('*, disponibilidade_dia!inner(disponivel, data)')
-        .eq('ativo_cadastro', true)
-        .neq('categoria_id', 'tamanho')
-        .eq('disponibilidade_dia.data', hoje)
-        .eq('disponibilidade_dia.disponivel', true);
-
-      const agrupado: Record<string, ItemEstoque[]> = {};
-      (data || []).forEach((item: any) => {
-        agrupado[item.categoria_id] = agrupado[item.categoria_id] || [];
-        agrupado[item.categoria_id].push(item);
-      });
-      Object.keys(agrupado).forEach((cat) => {
-        agrupado[cat].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-      });
-            // de segunda a sexta a feijoada completa não é oferecida
-      if (!ehSabadoBR()) {
-        agrupado.feijao = (agrupado.feijao || []).filter((i) => !ehFeijoada(i));
-      }
-      agrupado.tamanho = tamanhos || [];
-
-      const respCats = await fetch('/api/categorias');
-      const cats: Categoria[] = respCats.ok ? await respCats.json() : [];
-      setCategoriasExtras(cats.filter((c) => c.contexto === 'avulso' && c.id !== 'massa'));
-
-      const { data: listaBairros } = await supabase
-        .from('bairros')
-        .select('id, nome, tipo, taxa, a_partir_de, gratis_dias_uteis')
-        .eq('ativo', true)
-        .order('nome');
-      setBairros((listaBairros || []).map((b: any) => ({ ...b, taxa: Number(b.taxa) })));
-
-      setItensPorCategoria(agrupado);
-      setCarregando(false);
-    }
-    carregar();
-  }, [supabase]);
+        setCategoriasExtras(c.categorias.filter((x) => x.contexto === 'avulso' && x.id !== 'massa'));
+        setBairros(c.bairros.map((b) => ({ ...b, taxa: Number(b.taxa) })));
+        setItensPorCategoria(agrupado);
+        setCarregando(false);
+      })
+      .catch(() => { if (ativo) setErroCardapio(true); });
+    return () => { ativo = false; };
+  }, [tentativa]);
 
   function selecionarUnica(cat: CategoriaId, item: ItemEstoque) {
     setAtual((prev) => ({ ...prev, [cat]: item }));
@@ -574,8 +567,6 @@ export default function CardapioPage() {
     }
   }
 
-  if (carregando) return <div className="p-10 text-center text-ink/60">Carregando cardápio do dia…</div>;
-
   if (codigoPedido) {
     return (
       <div className="max-w-md mx-auto mt-20 p-8 text-center bg-white rounded-2xl shadow">
@@ -808,7 +799,16 @@ export default function CardapioPage() {
               {modoMarmitas === 'diferentes' && quantidade > 1 && (
                 <p className="text-xs font-bold text-orange-dark mb-2">Marmita {marmitas.length + 1} de {quantidade}</p>
               )}
-              {itens.length === 0 && <p className="text-sm text-ink/60">Nenhum item disponível nessa categoria hoje.</p>}
+              {carregando && !erroCardapio && <p className="text-sm text-ink/60">Carregando cardápio do dia…</p>}
+              {carregando && erroCardapio && (
+                <p className="text-sm text-ink/60">
+                  Não foi possível carregar o cardápio.{' '}
+                  <button type="button" onClick={() => setTentativa((t) => t + 1)} className="font-bold text-orange-dark underline">
+                    Tentar de novo
+                  </button>
+                </p>
+              )}
+              {!carregando && itens.length === 0 && <p className="text-sm text-ink/60">Nenhum item disponível nessa categoria hoje.</p>}
               <Opcoes
                 itens={itens}
                 selecionado={isMulti ? ((atual.guarnicao as ItemEstoque[]) || []) : (atual[cat] ? [atual[cat] as ItemEstoque] : [])}
